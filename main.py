@@ -141,12 +141,35 @@ def main():
         for r in api('players/profiles',search=args.search):
             a=r['player']; print(a['id'],a.get('name'),a.get('firstname'),a.get('lastname'),a.get('birth',{}).get('date'))
         return
-    db=store()
     if args.mode=='test':
-        db.table('football_alerts').select('alert_id').limit(1).execute()
-        matches=api('fixtures',live='39')
-        send(f'✅ Football Alert Centre — connection test\nFootball API and database connected.\nLive Premier League fixtures: {len(matches)}\nThis is a test, not a live alert.')
+        LOG.info('TEST 1/3: Checking Supabase database')
+        try:
+            db=store()
+            db.table('football_alerts').select('alert_id').limit(1).execute()
+        except Exception as e:
+            LOG.error('Supabase test failed (%s). Check SUPABASE_URL, SUPABASE_SECRET_KEY and football_alerts table.', type(e).__name__)
+            raise SystemExit(1) from None
+        LOG.info('PASS: Supabase')
+        LOG.info('TEST 2/3: Checking API-Football live fixtures')
+        try:
+            matches=api('fixtures',live='39')
+        except Exception as e:
+            LOG.error('API-Football test failed (%s). Check FOOTBALL_API_KEY, plan permissions and remaining requests.', type(e).__name__)
+            if type(e) is RuntimeError and (str(e).startswith('Football API HTTP ') or str(e)=='Football API returned errors; check plan, quota and key'):
+                LOG.error('%s',str(e))
+            raise SystemExit(1) from None
+        LOG.info('PASS: API-Football (%d live fixtures)',len(matches))
+        LOG.info('TEST 3/3: Checking Telegram message delivery')
+        try:
+            send(f'✅ Football Alert Centre — connection test\nFootball API and database connected.\nLive Premier League fixtures: {len(matches)}\nThis is a test, not a live alert.')
+        except Exception as e:
+            LOG.error('Telegram test failed (%s). Check TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and bot posting permissions.', type(e).__name__)
+            if type(e) is RuntimeError and (str(e).startswith('Telegram sendMessage failed (HTTP ') or str(e)=='Telegram request failed; check network and token'):
+                LOG.error('%s',str(e))
+            raise SystemExit(1) from None
+        LOG.info('PASS: Telegram')
         LOG.info('All three connections passed'); return
+    db=store()
     ids=watch_ids(); required('TELEGRAM_CHAT_ID'); required('TELEGRAM_BOT_TOKEN')
     interval=int(os.getenv('POLL_SECONDS','900'))
     if interval<15: raise ValueError('POLL_SECONDS must be at least 15')
@@ -163,5 +186,5 @@ def main():
 if __name__=='__main__':
     try: main()
     except Exception as e:
-        LOG.error('Startup failed (%s). %s',type(e).__name__,str(e) if isinstance(e,ValueError) else 'Check configuration and service access.')
+        LOG.error('Startup failed (%s). %s',type(e).__name__,'Check configuration and service access.')
         raise SystemExit(1)
