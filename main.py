@@ -24,7 +24,11 @@ def api(path, **params):
                      headers={'x-apisports-key':required('FOOTBALL_API_KEY')}, timeout=20)
     if not r.ok: raise RuntimeError(f'Football API HTTP {r.status_code}')
     data=r.json()
-    if data.get('errors'): raise RuntimeError('Football API returned errors; check plan, quota and key')
+    if data.get('errors'):
+        errors=data['errors']
+        known={'requests','rateLimit','rate_limit','plan','token','key','live','access','subscription','limit'}
+        labels=sorted(k for k in errors if k in known) if isinstance(errors,dict) else []
+        raise RuntimeError('Football API error categories: '+(', '.join(labels) or 'unclassified'))
     return data['response']
 
 def live_premier_league():
@@ -39,7 +43,11 @@ def telegram(method, **payload):
         data=r.json()
     except (requests.RequestException, ValueError):
         raise RuntimeError('Telegram request failed; check network and token') from None
-    if not r.ok or not data.get('ok'): raise RuntimeError(f'Telegram {method} failed (HTTP {r.status_code})')
+    if not r.ok or not data.get('ok'):
+        description=str(data.get('description','')).lower()
+        reasons=('chat not found','not enough rights','bot is not a member','bot was kicked','chat_id is empty','message text is empty','unauthorized','forbidden','bot was blocked')
+        reason=next((x for x in reasons if x in description),'unclassified error')
+        raise RuntimeError(f'Telegram {method} failed (HTTP {r.status_code}): {reason}')
     return data['result']
 
 def send(message):
@@ -147,33 +155,39 @@ def main():
             a=r['player']; print(a['id'],a.get('name'),a.get('firstname'),a.get('lastname'),a.get('birth',{}).get('date'))
         return
     if args.mode=='test':
+        db_ok=football_ok=telegram_ok=False
         LOG.info('TEST 1/3: Checking Supabase database')
         try:
             db=store()
             db.table('football_alerts').select('alert_id').limit(1).execute()
+            db_ok=True
+            LOG.info('PASS: Supabase')
         except Exception as e:
-            LOG.error('Supabase test failed (%s). Check SUPABASE_URL, SUPABASE_SECRET_KEY and football_alerts table.', type(e).__name__)
-            raise SystemExit(1) from None
-        LOG.info('PASS: Supabase')
+            LOG.error('FAIL: Supabase (%s)',type(e).__name__)
         LOG.info('TEST 2/3: Checking API-Football live fixtures')
         try:
             matches=live_premier_league()
+            football_ok=True
+            LOG.info('PASS: API-Football (%d live fixtures)',len(matches))
         except Exception as e:
-            LOG.error('API-Football test failed (%s). Check FOOTBALL_API_KEY, plan permissions and remaining requests.', type(e).__name__)
-            if type(e) is RuntimeError and (str(e).startswith('Football API HTTP ') or str(e)=='Football API returned errors; check plan, quota and key'):
+            LOG.error('FAIL: API-Football (%s)',type(e).__name__)
+            if type(e) is RuntimeError and str(e).startswith(('Football API HTTP ','Football API error categories: ')):
                 LOG.error('%s',str(e))
-            raise SystemExit(1) from None
-        LOG.info('PASS: API-Football (%d live fixtures)',len(matches))
-        LOG.info('TEST 3/3: Checking Telegram message delivery')
+        LOG.info('TEST 3/3: Checking Telegram independently')
         try:
-            send(f'✅ Football Alert Centre — connection test\nFootball API and database connected.\nLive Premier League fixtures: {len(matches)}\nThis is a test, not a live alert.')
+            send('✅ Football Alert Centre — Telegram connection test\n'
+                 f'Supabase: {"PASS" if db_ok else "FAIL"}\n'
+                 f'Football API: {"PASS" if football_ok else "FAIL"}\n'
+                 'Telegram delivery: successful if you receive this message.\nThis is a test, not a live alert.')
+            telegram_ok=True
+            LOG.info('PASS: Telegram')
         except Exception as e:
-            LOG.error('Telegram test failed (%s). Check TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and bot posting permissions.', type(e).__name__)
-            if type(e) is RuntimeError and (str(e).startswith('Telegram sendMessage failed (HTTP ') or str(e)=='Telegram request failed; check network and token'):
+            LOG.error('FAIL: Telegram (%s)',type(e).__name__)
+            if type(e) is RuntimeError and str(e).startswith(('Telegram sendMessage failed (HTTP ','Telegram request failed;')):
                 LOG.error('%s',str(e))
-            raise SystemExit(1) from None
-        LOG.info('PASS: Telegram')
-        LOG.info('All three connections passed'); return
+        LOG.info('Connection checks: Supabase=%s Football=%s Telegram=%s',db_ok,football_ok,telegram_ok)
+        LOG.info('Test complete; exiting normally to avoid restart loops. Live monitoring is NOT active.')
+        return
     db=store()
     ids=watch_ids(); required('TELEGRAM_CHAT_ID'); required('TELEGRAM_BOT_TOKEN')
     interval=int(os.getenv('POLL_SECONDS','900'))
