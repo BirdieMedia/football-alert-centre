@@ -27,6 +27,11 @@ def api(path, **params):
     if data.get('errors'): raise RuntimeError('Football API returned errors; check plan, quota and key')
     return data['response']
 
+def live_premier_league():
+    # The live parameter accepts 'all' or a hyphen-separated list of leagues.
+    return [f for f in api('fixtures', live='all')
+            if (f.get('league') or {}).get('id') == 39]
+
 def telegram(method, **payload):
     try:
         r=requests.post('https://api.telegram.org/bot'+required('TELEGRAM_BOT_TOKEN')+'/'+method,
@@ -122,7 +127,7 @@ def watch_ids():
     return {v:k for k,v in raw.items()}
 
 def poll(db,ids):
-    matches=api('fixtures',live='39')
+    matches=live_premier_league()
     count=0
     for f in matches:
         for a in evaluate(f,ids):
@@ -152,7 +157,7 @@ def main():
         LOG.info('PASS: Supabase')
         LOG.info('TEST 2/3: Checking API-Football live fixtures')
         try:
-            matches=api('fixtures',live='39')
+            matches=live_premier_league()
         except Exception as e:
             LOG.error('API-Football test failed (%s). Check FOOTBALL_API_KEY, plan permissions and remaining requests.', type(e).__name__)
             if type(e) is RuntimeError and (str(e).startswith('Football API HTTP ') or str(e)=='Football API returned errors; check plan, quota and key'):
